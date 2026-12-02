@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,8 +20,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.InOrder;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 
 @ExtendWith(MockitoExtension.class)
@@ -52,16 +55,19 @@ class EnrollmentServiceTests {
         Post first = recruit(1L, "자바 스터디", 3, 0);
         Post second = recruit(2L, "스프링 특강", 2, 1);
         when(memberRepository.findByUsername("student1")).thenReturn(Optional.of(member));
-        when(postRepository.findById(1L)).thenReturn(Optional.of(first));
-        when(postRepository.findById(2L)).thenReturn(Optional.of(second));
+        when(postRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(first));
+        when(postRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(second));
 
-        int count = enrollmentService.confirm("student1", List.of(1L, 2L));
+        int count = enrollmentService.confirm("student1", List.of(2L, 1L));
 
         assertEquals(2, count);
         assertEquals(1, first.getAppliedCount());
         assertEquals(2, second.getAppliedCount());
         verify(enrollmentRepository, org.mockito.Mockito.times(2)).save(any(Enrollment.class));
         verify(eventPublisher, org.mockito.Mockito.times(4)).publishEvent(any(Object.class));
+        InOrder lockOrder = inOrder(postRepository);
+        lockOrder.verify(postRepository).findByIdForUpdate(1L);
+        lockOrder.verify(postRepository).findByIdForUpdate(2L);
     }
 
     @Test
@@ -69,7 +75,7 @@ class EnrollmentServiceTests {
         Member member = member("student1");
         Post full = recruit(1L, "마감 특강", 1, 1);
         when(memberRepository.findByUsername("student1")).thenReturn(Optional.of(member));
-        when(postRepository.findById(1L)).thenReturn(Optional.of(full));
+        when(postRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(full));
 
         IllegalStateException error = assertThrows(
                 IllegalStateException.class,
@@ -77,6 +83,24 @@ class EnrollmentServiceTests {
 
         assertEquals("정원이 마감되었습니다 : 마감 특강", error.getMessage());
         verify(enrollmentRepository, never()).save(any());
+    }
+
+    @Test
+    void translatesUniqueConstraintFailureToDuplicateEnrollmentMessage() {
+        Member member = member("student1");
+        Post post = recruit(1L, "자바 스터디", 3, 0);
+        when(memberRepository.findByUsername("student1")).thenReturn(Optional.of(member));
+        when(postRepository.findByIdForUpdate(1L)).thenReturn(Optional.of(post));
+        when(enrollmentRepository.save(any(Enrollment.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate"));
+
+        IllegalStateException error = assertThrows(
+                IllegalStateException.class,
+                () -> enrollmentService.confirm("student1", List.of(1L)));
+
+        assertEquals("이미 신청한 모집글입니다 : 자바 스터디", error.getMessage());
+        assertEquals(0, post.getAppliedCount());
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
     }
 
     @Test

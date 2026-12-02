@@ -11,7 +11,10 @@ import com.example.demo.model.repository.PostRepository;
 import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -49,8 +52,9 @@ public class EnrollmentService {
         Member member = memberRepository.findByUsername(username)
                 .orElseThrow(() -> new IllegalStateException("회원이 존재하지 않습니다."));
 
-        for (Long postId : postIds) {
-            Post post = postRepository.findById(postId)
+        Set<Long> orderedPostIds = new TreeSet<>(postIds);
+        for (Long postId : orderedPostIds) {
+            Post post = postRepository.findByIdForUpdate(postId)
                     .orElseThrow(() -> new IllegalStateException("삭제된 모집글이 바구니에 있습니다."));
             if (!post.isRecruit()) {
                 throw new IllegalStateException("모집글이 아닌 글이 바구니에 있습니다.");
@@ -66,7 +70,11 @@ public class EnrollmentService {
             enrollment.setMember(member);
             enrollment.setPost(post);
             enrollment.setCreatedAt(LocalDateTime.now());
-            enrollmentRepository.save(enrollment);
+            try {
+                enrollmentRepository.save(enrollment);
+            } catch (DataIntegrityViolationException e) {
+                throw new IllegalStateException("이미 신청한 모집글입니다 : " + post.getTitle(), e);
+            }
             post.setAppliedCount(post.getAppliedCount() + 1);
             eventPublisher.publishEvent(SeatMessage.from(post));
             String writer = post.getAuthor().getUsername();
@@ -78,7 +86,7 @@ public class EnrollmentService {
                         post.getId()));
             }
         }
-        return postIds.size();
+        return orderedPostIds.size();
     }
 
     @Transactional
